@@ -1,0 +1,270 @@
+from datetime import datetime
+import html
+from fpdf import FPDF
+
+def get_severity(finding):
+    vuln_type  = finding.get("vuln_type", "").lower()
+    confidence = finding.get("confidence", "low")
+
+    if vuln_type in ("sqli", "blind_sqli", "time_sqli", "cmd_injection", "ssrf"):
+        return "critical", "CRITICAL", "#cc0000"
+    if vuln_type in ("ssti", "path_traversal"):
+        return "high", "HIGH", "#ff6600"
+    if vuln_type in ("xss",):
+        if confidence == "high":
+            return "high", "HIGH", "#ff6600"
+        return "medium", "MEDIUM", "#ffaa00"
+    if vuln_type in ("open_redirect", "no_rate_limit", "brute_force", "broken_auth"):
+        return "medium", "MEDIUM", "#ffaa00"
+    if confidence == "high":
+        return "high", "HIGH", "#ff6600"
+    elif confidence == "medium":
+        return "medium", "MEDIUM", "#ffaa00"
+    return "low", "LOW", "#2ecc71"
+
+def build_finding(sev_class, sev_label, vuln_type, input_name, url, payload, evidence, snippet):
+    safe_payload  = html.escape(str(payload))
+    safe_evidence = html.escape(str(evidence))
+    safe_url      = html.escape(str(url))
+    clean_snippet = str(snippet)
+    clean_snippet = clean_snippet.replace("<pre>", "").replace("</pre>", "")
+    safe_snippet  = html.escape(clean_snippet[:150])
+
+    h  = "<div class='finding " + sev_class + "'>"
+    h += "<span class='badge badge-" + sev_class + "'>" + sev_label + "</span>"
+    h += "<h3>" + str(vuln_type) + " on " + str(input_name) + "</h3>"
+    h += "<p><b>URL:</b> " + safe_url + "</p>"
+    h += "<p><b>Payload:</b> <code>" + safe_payload + "</code></p>"
+    h += "<p><b>Evidence:</b> " + safe_evidence + "</p>"
+    h += "<pre>" + safe_snippet + "</pre>"
+    h += "</div>"
+    return h
+
+def save_pdf_report(findings, target, ts, report_date):
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    pdf.set_font("Arial", "B", 20)
+    pdf.set_text_color(204, 0, 0)
+    pdf.cell(0, 12, "AI Web Fuzzer - Vulnerability Report", ln=True)
+    pdf.set_draw_color(204, 0, 0)
+    pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+    pdf.ln(4)
+
+    pdf.set_font("Arial", "", 10)
+    pdf.set_text_color(100, 100, 100)
+    pdf.cell(0, 6, "Target: " + str(target) + "   |   Date: " + report_date, ln=True)
+    pdf.ln(6)
+
+    critical_count = sum(1 for f in findings if get_severity(f)[0] == "critical")
+    high_count     = sum(1 for f in findings if get_severity(f)[0] == "high")
+    medium_count   = sum(1 for f in findings if get_severity(f)[0] == "medium")
+    low_count      = sum(1 for f in findings if get_severity(f)[0] == "low")
+    vuln_types     = len(set(f.get("vuln_type", "?") for f in findings))
+
+    pdf.set_font("Arial", "B", 12)
+    pdf.set_text_color(50, 50, 50)
+    pdf.cell(0, 8, "Summary", ln=True)
+    pdf.set_font("Arial", "", 10)
+    pdf.set_text_color(0, 0, 0)
+    pdf.cell(0, 6, "Total Vulnerabilities : " + str(len(findings)), ln=True)
+    pdf.cell(0, 6, "Critical              : " + str(critical_count), ln=True)
+    pdf.cell(0, 6, "High                  : " + str(high_count), ln=True)
+    pdf.cell(0, 6, "Medium                : " + str(medium_count), ln=True)
+    pdf.cell(0, 6, "Low                   : " + str(low_count), ln=True)
+    pdf.cell(0, 6, "Vulnerability Types   : " + str(vuln_types), ln=True)
+    pdf.ln(6)
+
+    pdf.set_font("Arial", "B", 12)
+    pdf.set_text_color(50, 50, 50)
+    pdf.cell(0, 8, "Detailed Findings", ln=True)
+    pdf.ln(2)
+
+    sev_colors = {
+        "critical": (204, 0,   0  ),
+        "high":     (255, 102, 0  ),
+        "medium":   (255, 170, 0  ),
+        "low":      (46,  204, 113),
+    }
+
+    for f in findings:
+        sev_class, sev_label, _ = get_severity(f)
+        color = sev_colors.get(sev_class, (100, 100, 100))
+
+        pdf.set_fill_color(*color)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Arial", "B", 10)
+        pdf.cell(0, 7, " [" + sev_label + "] " + str(f.get("vuln_type", "Unknown")).upper() + " on " + str(f.get("input", "")), ln=True, fill=True)
+
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Arial", "", 9)
+
+        url_text = str(f.get("url", ""))[:80]
+        pdf.cell(30, 6, "URL:", border=0)
+        pdf.cell(0,  6, url_text, ln=True)
+
+        payload_text = str(f.get("payload", ""))[:80]
+        pdf.cell(30, 6, "Payload:", border=0)
+        pdf.cell(0,  6, payload_text, ln=True)
+
+        # Replace special chars for PDF
+        evidence_text = str(f.get("evidence", ""))[:120]
+        evidence_text = evidence_text.replace("\u2014", "-").replace("\u2013", "-")
+        pdf.cell(30, 6, "Evidence:", border=0)
+        pdf.multi_cell(0, 6, evidence_text)
+
+        pdf.cell(30, 6, "Confidence:", border=0)
+        pdf.cell(0,  6, str(f.get("confidence", "")), ln=True)
+        pdf.ln(4)
+
+    pdf.set_font("Arial", "I", 8)
+    pdf.set_text_color(150, 150, 150)
+    pdf.cell(0, 6, "Generated by AI Smart Web Fuzzer | Authorized use only | " + report_date, ln=True, align="C")
+
+    fname_pdf = "report_" + ts + ".pdf"
+    pdf.output(fname_pdf)
+    return fname_pdf
+
+def save_report(findings, target):
+    if not findings:
+        print("No findings to report.")
+        return
+
+    findings_html  = ""
+    critical_count = 0
+    high_count     = 0
+    medium_count   = 0
+    low_count      = 0
+
+    for f in findings:
+        sev_class, sev_label, _ = get_severity(f)
+        if sev_class == "critical": critical_count += 1
+        elif sev_class == "high":   high_count     += 1
+        elif sev_class == "medium": medium_count   += 1
+        else:                       low_count      += 1
+
+        findings_html += build_finding(
+            sev_class, sev_label,
+            f.get("vuln_type",  "Unknown"),
+            f.get("input",      "unknown"),
+            f.get("url",        ""),
+            f.get("payload",    ""),
+            f.get("evidence",   ""),
+            f.get("response",   "")
+        )
+
+    vuln_types  = len(set(f.get("vuln_type", "?") for f in findings))
+    ts          = datetime.now().strftime("%Y%m%d_%H%M%S")
+    report_date = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    vuln_summary = {}
+    for f in findings:
+        vt = f.get("vuln_type", "Unknown")
+        vuln_summary[vt] = vuln_summary.get(vt, 0) + 1
+
+    vuln_labels = {
+        "sqli":           "SQL Injection",
+        "xss":            "Cross-Site Scripting (XSS)",
+        "time_sqli":      "Time-based SQL Injection",
+        "blind_sqli":     "Blind SQL Injection",
+        "ssti":           "Server-Side Template Injection",
+        "open_redirect":  "Open Redirect",
+        "ssrf":           "Server-Side Request Forgery",
+        "path_traversal": "Path Traversal",
+        "cmd_injection":  "Command Injection",
+        "brute_force":    "Brute Force",
+        "broken_auth":    "Broken Authentication",
+        "no_rate_limit":  "No Rate Limiting",
+    }
+
+    sev_badge = {
+        "sqli":           "<span style='color:#cc0000;font-weight:bold'>Critical</span>",
+        "blind_sqli":     "<span style='color:#cc0000;font-weight:bold'>Critical</span>",
+        "time_sqli":      "<span style='color:#cc0000;font-weight:bold'>Critical</span>",
+        "cmd_injection":  "<span style='color:#cc0000;font-weight:bold'>Critical</span>",
+        "ssrf":           "<span style='color:#cc0000;font-weight:bold'>Critical</span>",
+        "ssti":           "<span style='color:#ff6600;font-weight:bold'>High</span>",
+        "path_traversal": "<span style='color:#ff6600;font-weight:bold'>High</span>",
+        "xss":            "<span style='color:#ff6600;font-weight:bold'>High</span>",
+        "open_redirect":  "<span style='color:#ffaa00;font-weight:bold'>Medium</span>",
+        "brute_force":    "<span style='color:#ffaa00;font-weight:bold'>Medium</span>",
+        "broken_auth":    "<span style='color:#ffaa00;font-weight:bold'>Medium</span>",
+        "no_rate_limit":  "<span style='color:#ffaa00;font-weight:bold'>Medium</span>",
+    }
+
+    summary_rows = ""
+    for vt, count in vuln_summary.items():
+        vt_label  = vuln_labels.get(vt, vt)
+        vt_sev    = sev_badge.get(vt, "<span style='color:#666'>Unknown</span>")
+        summary_rows += "<tr><td>" + vt_label + "</td><td>" + str(count) + "</td><td>" + vt_sev + "</td></tr>"
+
+    style  = "<style>"
+    style += "body{font-family:Arial;max-width:960px;margin:40px auto;color:#333;padding:0 20px;}"
+    style += "h1{color:#cc0000;border-bottom:2px solid #cc0000;padding-bottom:10px;font-size:26px;}"
+    style += "h2{color:#555;margin-top:30px;font-size:18px;}"
+    style += ".meta{font-size:14px;color:#666;margin-bottom:20px;}"
+    style += ".finding{border:1px solid #ddd;border-radius:8px;padding:16px;margin-bottom:16px;background:#fff;}"
+    style += ".critical{border-left:5px solid #cc0000;}"
+    style += ".high{border-left:5px solid #ff6600;}"
+    style += ".medium{border-left:5px solid #ffaa00;}"
+    style += ".low{border-left:5px solid #2ecc71;}"
+    style += ".badge{display:inline-block;padding:4px 12px;border-radius:4px;font-size:12px;font-weight:bold;color:white;margin-bottom:10px;}"
+    style += ".badge-critical{background:#cc0000;}"
+    style += ".badge-high{background:#ff6600;}"
+    style += ".badge-medium{background:#ffaa00;}"
+    style += ".badge-low{background:#2ecc71;}"
+    style += "code{background:#f0f0f0;padding:2px 8px;border-radius:3px;font-family:monospace;font-size:13px;}"
+    style += "pre{background:#1a1a1a;color:#00ff41;padding:12px;border-radius:6px;font-size:12px;overflow-x:auto;white-space:pre-wrap;word-wrap:break-word;margin-top:10px;}"
+    style += ".stats{display:flex;gap:16px;margin-bottom:24px;flex-wrap:wrap;}"
+    style += ".stat{flex:1;min-width:120px;background:#f9f9f9;border:1px solid #ddd;border-radius:8px;padding:16px;text-align:center;}"
+    style += ".stat-num{font-size:32px;font-weight:bold;}"
+    style += ".stat-label{font-size:13px;color:#666;margin-top:4px;}"
+    style += "h3{margin:0 0 10px;color:#222;font-size:16px;}"
+    style += "p{margin:5px 0;font-size:14px;}"
+    style += "table{width:100%;border-collapse:collapse;margin-top:10px;}"
+    style += "th{background:#cc0000;color:white;padding:10px 14px;text-align:left;font-size:14px;}"
+    style += "td{padding:10px 14px;border-bottom:1px solid #ddd;font-size:14px;}"
+    style += "tr:nth-child(even){background:#f9f9f9;}"
+    style += ".footer{margin-top:40px;padding-top:16px;border-top:1px solid #ddd;font-size:12px;color:#999;text-align:center;}"
+    style += "</style>"
+
+    html_content  = "<!DOCTYPE html><html><head><meta charset='UTF-8'>"
+    html_content += "<title>AI Web Fuzzer Report</title>"
+    html_content += style
+    html_content += "</head><body>"
+    html_content += "<h1>AI Web Fuzzer - Vulnerability Report</h1>"
+    html_content += "<p class='meta'><b>Target:</b> " + str(target)
+    html_content += " &nbsp;|&nbsp; <b>Date:</b> " + report_date
+    html_content += " &nbsp;|&nbsp; <b>Tool:</b> AI Smart Web Fuzzer</p>"
+    html_content += "<div class='stats'>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#cc0000'>" + str(len(findings)) + "</div><div class='stat-label'>Total Found</div></div>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#cc0000'>" + str(critical_count) + "</div><div class='stat-label'>Critical</div></div>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#ff6600'>" + str(high_count) + "</div><div class='stat-label'>High</div></div>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#ffaa00'>" + str(medium_count) + "</div><div class='stat-label'>Medium</div></div>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#2ecc71'>" + str(low_count) + "</div><div class='stat-label'>Low</div></div>"
+    html_content += "<div class='stat'><div class='stat-num' style='color:#cc0000'>" + str(vuln_types) + "</div><div class='stat-label'>Types</div></div>"
+    html_content += "</div>"
+    html_content += "<h2>Vulnerability Summary</h2>"
+    html_content += "<table><tr><th>Type</th><th>Count</th><th>Severity</th></tr>"
+    html_content += summary_rows
+    html_content += "</table>"
+    html_content += "<h2>Detailed Findings</h2>"
+    html_content += findings_html
+    html_content += "<div class='footer'>Generated by AI Smart Web Fuzzer | Authorized use only | " + report_date + "</div>"
+    html_content += "</body></html>"
+
+    fname_html = "report_" + ts + ".html"
+    with open(fname_html, "w") as file:
+        file.write(html_content)
+
+    try:
+        fname_pdf = save_pdf_report(findings, target, ts, report_date)
+        print("\nReport saved: " + fname_html)
+        print("PDF saved:    " + fname_pdf)
+        print("Open HTML:    firefox " + fname_html)
+        print("Open PDF:     xdg-open " + fname_pdf)
+    except Exception as e:
+        print("\nReport saved: " + fname_html)
+        print("PDF error:    " + str(e))
+        print("Open it:      firefox " + fname_html)
